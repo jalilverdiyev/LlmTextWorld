@@ -65,6 +65,8 @@ The start and end of generation report `total_generatable_quests`. With TextWorl
 is the number of distinct states reachable by executable action sequences of at most 25 commands;
 states reached by 5-10 or 10-25 command quests are not counted multiple times. Generation rejects
 `--num-quests` values above this limit.
+During generation, console output and the metrics JSONL also report quest progress after each
+inference attempt and after each accepted quest.
 
 ### 2. Fill `win_events` only (no LLM)
 

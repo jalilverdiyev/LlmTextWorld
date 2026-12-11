@@ -369,6 +369,29 @@ def record_generation_end(model: "inferer.OllamaInferer", total_generatable: int
              generated, outcome, total_generatable)
 
 
+def record_inference_progress(model: "inferer.OllamaInferer", total_generatable: int,
+                              capacity_details: dict[str, int], args: argparse.Namespace,
+                              completed: int, iteration: int,
+                              status: str = "accepted") -> None:
+    requested = args.num_quests
+    percent = round(completed * 100 / requested) if requested else 100
+    message = f"Inference progress: {completed}/{requested} quests ({percent}%){' - ' + status if status != 'accepted' else ''}"
+    print(message)
+    log.info("%s (iteration=%d)", message, iteration)
+    model.metrics_logger.record_generation_event(
+        "progress",
+        total_generatable,
+        requested_quests=requested,
+        generated_quests=completed,
+        details={
+            **capacity_details,
+            "iteration": iteration,
+            "status": status,
+            "percent": percent,
+        },
+    )
+
+
 MAX_QUEST_COMMANDS = 25
 
 
@@ -538,6 +561,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         working_game = Game(copy.deepcopy(game.data))
 
         while len(quests) < args.num_quests:
+            iteration_number = len(quests) + 1
+            print(f"Inference progress: generating quest {iteration_number}/{args.num_quests}")
+            log.info("Inference started for quest %d/%d", iteration_number, args.num_quests)
             iteration_prompt = build_prompt(working_game, types, 1)
             try:
                 result = model.generate(
@@ -552,6 +578,11 @@ def main(argv: Optional[list[str]] = None) -> int:
             except (inferer.InferenceError, ValueError, KeyError) as e:
                 log.warning("Iteration %d failed: %s", len(quests) + 1, e)
                 attempts_without_acceptance += 1
+                record_inference_progress(
+                    model, total_generatable, capacity_details, args,
+                    len(quests), iteration_number,
+                    "attempt_failed",
+                )
                 if isinstance(e, ValueError):
                     log.debug("Raw model output:\n%s", result.text)
                 if attempts_without_acceptance >= max_attempts_without_acceptance:
@@ -565,6 +596,10 @@ def main(argv: Optional[list[str]] = None) -> int:
 
             if not accepted:
                 attempts_without_acceptance += 1
+                record_inference_progress(
+                    model, total_generatable, capacity_details, args,
+                    len(quests), iteration_number, "no_valid_quest",
+                )
                 if attempts_without_acceptance >= max_attempts_without_acceptance:
                     log.error("Could not generate an additional valid quest after %d consecutive attempts",
                               max_attempts_without_acceptance)
@@ -578,6 +613,10 @@ def main(argv: Optional[list[str]] = None) -> int:
             quest = accepted[0]
             quests.append(quest)
             working_game.quests.append(quest)
+            record_inference_progress(
+                model, total_generatable, capacity_details, args,
+                len(quests), iteration_number, "accepted",
+            )
     except (config.ConfigError, QuestBuildError, TextWorldUnavailableError) as e:
         log.error("Generation failed: %s", e)
         print(f"error: {e}", file=sys.stderr)
