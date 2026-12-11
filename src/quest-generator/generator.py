@@ -375,14 +375,18 @@ MAX_QUEST_COMMANDS = 25
 def calculate_generatable_quests(game_data: dict[str, Any]) -> tuple[int, dict[str, int], str]:
     """Use exact bounded TextWorld state exploration when available."""
     try:
-        quest_states, reached_states, explored_depth = count_reachable_states(
+        quest_states, reached_states, explored_depth, truncated = count_reachable_states(
             game_data, MAX_QUEST_COMMANDS)
         details = {
             "reached_states": reached_states,
             "max_quest_commands": MAX_QUEST_COMMANDS,
             "explored_depth": explored_depth,
+            "truncated": int(truncated),
         }
-        return quest_states, details, "distinct_reachable_end_states"
+        method = "distinct_reachable_end_states"
+        if truncated:
+            method += "_truncated"
+        return quest_states, details, method
     except (QuestBuildError, TextWorldUnavailableError):
         upper_bound, environment_details = count_environment_capacity(game_data)
         details = {

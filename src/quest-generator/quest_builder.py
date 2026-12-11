@@ -93,13 +93,15 @@ class QuestBuilder:
 
 
 def count_reachable_states(game_data: dict[str, Any],
-                           max_commands: int = 25) -> tuple[int, int, int]:
+                           max_commands: int = 25,
+                           max_states: int = 100_000,
+                           max_expansions: int = 100_000) -> tuple[int, int, int, bool]:
     """Count distinct executable quest end states within a command-length bound.
 
-    Returns (quest states, reached states including initial, maximum depth explored).
-    Breadth-first search follows actual applicable actions rather than estimating
-    item/room combinations. States reached by 1..max_commands commands are counted
-    once, even if several command sequences lead to the same TextWorld state.
+    Returns (quest states, reached states including initial, maximum depth explored,
+    truncated). Depth-first search follows actual applicable actions while retaining
+    only the active state path instead of a breadth-first frontier. A hard state/expansion
+    budget prevents this calculation from consuming unbounded memory.
     """
     if _IMPORT_ERROR is not None:
         raise TextWorldUnavailableError(str(_IMPORT_ERROR))
@@ -112,14 +114,19 @@ def count_reachable_states(game_data: dict[str, Any],
     start = game.world.state
     start_key = frozenset(start.facts)
     visited = {start_key}
-    frontier = [(start.copy(), 0)]
     max_depth = 0
+    expansions = 0
+    truncated = False
 
-    while frontier:
-        state, depth = frontier.pop(0)
-        if depth >= max_commands:
-            continue
+    def dfs(state, depth: int) -> None:
+        nonlocal expansions, max_depth, truncated
+        if depth >= max_commands or truncated:
+            return
         for action in state.all_applicable_actions(rules):
+            if expansions >= max_expansions or len(visited) >= max_states:
+                truncated = True
+                return
+            expansions += 1
             next_state = state.copy()
             next_state.apply(action)
             key = frozenset(next_state.facts)
@@ -127,9 +134,11 @@ def count_reachable_states(game_data: dict[str, Any],
             max_depth = max(max_depth, next_depth)
             if key not in visited:
                 visited.add(key)
-                frontier.append((next_state, next_depth))
+                dfs(next_state, next_depth)
 
-    return len(visited) - 1, len(visited), max_depth
+    dfs(start.copy(), 0)
+
+    return len(visited) - 1, len(visited), max_depth, truncated
 
 
 def count_environment_capacity(game_data: dict[str, Any]) -> tuple[int, dict[str, int]]:
