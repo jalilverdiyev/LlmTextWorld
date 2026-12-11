@@ -97,7 +97,11 @@ class OllamaInferer:
     def generate(self, prompt: str, system: Optional[str] = None, json_mode: bool = False,
                  options: Optional[dict[str, Any]] = None, label: str = "") -> InferenceResult:
         """`options` are Ollama options that override the instance defaults for this call."""
-        merged = {**self.options, **(options or {})}
+        merged = {
+            key: value
+            for key, value in {**self.options, **(options or {})}.items()
+            if value is not None
+        }
         payload: dict[str, Any] = {"model": self.model, "prompt": prompt, "stream": True}
         if system:
             payload["system"] = system
@@ -191,6 +195,8 @@ def add_inference_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--keep-alive", help="How long Ollama keeps the model loaded, e.g. 5m [env: OLLAMA_KEEP_ALIVE]")
     parser.add_argument("--think", action=argparse.BooleanOptionalAction, default=None,
                         help="Enable/disable thinking for models that support it [env: OLLAMA_THINK]")
+    parser.add_argument("--json-mode", action=argparse.BooleanOptionalAction, default=None,
+                        help="Request Ollama JSON output [env: OLLAMA_JSON_MODE]")
     parser.add_argument("--timeout", type=float, help="Request timeout in seconds [env: OLLAMA_TIMEOUT, default: 600]")
     parser.add_argument("--metrics-log",
                         help=f"JSONL file metrics are appended to [env: METRICS_LOG, default: {DEFAULT_METRICS_LOG}]")
@@ -225,6 +231,15 @@ def inferer_from_args(args: argparse.Namespace) -> OllamaInferer:
     )
 
 
+def json_mode_from_args(args: argparse.Namespace, default: bool = False) -> bool:
+    """Resolve JSON response mode as CLI flag > env/.env > default."""
+    legacy_json = getattr(args, "json_alias", False)
+    if legacy_json:
+        return True
+    resolved = resolve(args.json_mode, "OLLAMA_JSON_MODE", to_bool)
+    return resolved if resolved is not None else default
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -233,7 +248,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     src.add_argument("--prompt", help="Prompt text")
     src.add_argument("--prompt-file", help="File containing the prompt")
     parser.add_argument("--system", help="Optional system prompt")
-    parser.add_argument("--json", action="store_true", help="Constrain output to valid JSON")
+    parser.add_argument("--json", action="store_true", dest="json_alias",
+                        help="Constrain output to valid JSON (legacy alias for --json-mode)")
     args = parser.parse_args(argv)
 
     try:
@@ -242,7 +258,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         if args.prompt_file:
             with open(args.prompt_file, encoding="utf-8") as f:
                 prompt = f.read()
-        result = inferer_from_args(args).generate(prompt, system=args.system, json_mode=args.json)
+        result = inferer_from_args(args).generate(
+            prompt,
+            system=args.system,
+            json_mode=json_mode_from_args(args, default=False),
+        )
     except (ConfigError, InferenceError, OSError) as e:
         logging.getLogger("inferer").debug("Run failed: %s", e)
         print(f"error: {e}", file=sys.stderr)

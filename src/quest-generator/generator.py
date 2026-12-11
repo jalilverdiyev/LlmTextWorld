@@ -430,6 +430,7 @@ def configured_parameters(args: argparse.Namespace, validate_enabled: bool,
         "keep_alive": config.resolve(args.keep_alive, "OLLAMA_KEEP_ALIVE", str),
         "think": config.resolve(args.think, "OLLAMA_THINK", config.to_bool),
         "timeout": config.resolve(args.timeout, "OLLAMA_TIMEOUT", float) or 600.0,
+        "json_mode": inferer.json_mode_from_args(args, default=True),
         "metrics_log": config.resolve(args.metrics_log, "METRICS_LOG", str) or inferer.DEFAULT_METRICS_LOG,
         "sample_interval": config.resolve(args.sample_interval, "METRICS_SAMPLE_INTERVAL", float) or 0.5,
         "log_dir": config.resolve(args.log_dir, "LOG_DIR", str) or logs.DEFAULT_LOG_DIR,
@@ -580,6 +581,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         total_generatable, capacity_details, calculation_method = calculate_generatable_quests(game.data)
         model = inferer.inferer_from_args(args)
         types = TypeDefinitions.load(args.types)
+        json_mode = inferer.json_mode_from_args(args, default=True)
         capacity_details["calculation_method"] = calculation_method
         model.metrics_logger.record_generation_event(
             "start",
@@ -617,7 +619,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             try:
                 result = model.generate(
                     iteration_prompt,
-                    json_mode=True,
+                    json_mode=json_mode,
                     label=f"{Path(args.game).name} quest {len(quests) + 1}",
                 )
                 parsed = parse_quests(result.text)

@@ -195,6 +195,8 @@ Optional: `pynvml` (or `nvidia-smi` on the PATH) enables GPU metrics.
 | `--model` | `OLLAMA_MODEL` | Ollama model tag. |
 | `--host` | `OLLAMA_HOST` | Ollama server URL. |
 | `--temperature`, `--top-p`, `--top-k`, `--seed`, `--num-ctx`, `--max-tokens`, `--think` | `OLLAMA_*` | Generation options. |
+| `--seed` | `OLLAMA_SEED` | Optional Ollama seed. It is omitted from requests unless explicitly set by CLI or environment. |
+| `--json-mode` / `--no-json-mode` | `OLLAMA_JSON_MODE` | Ollama JSON response mode. Quest generation defaults to enabled. |
 | `--num-quests` | – | How many quests to generate, one per inference iteration. |
 | `--count-generatable-quests` | – | Calculate and print the environment's total generatable quest count, then exit. |
 | `--keep-objective` | – | Don't rebuild `objective` / `metadata.walkthrough` from the quests. |
