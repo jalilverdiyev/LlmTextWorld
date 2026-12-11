@@ -33,7 +33,14 @@ import config
 import game_compiler
 import inferer
 import logs
-from quest_builder import QuestBuilder, QuestBuildError, TextWorldUnavailableError, refresh_metadata
+from quest_builder import (
+    QuestBuilder,
+    QuestBuildError,
+    TextWorldUnavailableError,
+    count_environment_capacity,
+    count_reachable_states,
+    refresh_metadata,
+)
 import validator
 
 log = logging.getLogger("generator")
@@ -146,6 +153,10 @@ def clean_description(desc: Optional[str]) -> str:
 
 
 def build_prompt(game: Game, types: TypeDefinitions, num_quests: int = 1) -> str:
+    # Quest generation is intentionally performed one quest per inference call.
+    # Keeping this prompt fixed at one also prevents callers passing a batch size
+    # from accidentally changing the iterative generation behavior.
+    num_quests = 1
     present_types = list(dict.fromkeys(game.entity_type(eid) for eid in game.entities))
     lines: list[str] = []
 
@@ -344,6 +355,43 @@ def run_validation(data: dict[str, Any], existing: list[dict[str, Any]], keep_ex
     return report
 
 
+def record_generation_end(model: "inferer.OllamaInferer", total_generatable: int,
+                          capacity_details: dict[str, int], args: argparse.Namespace,
+                          generated: int, outcome: str) -> None:
+    model.metrics_logger.record_generation_event(
+        "end",
+        total_generatable,
+        requested_quests=args.num_quests,
+        generated_quests=generated,
+        details={**capacity_details, "outcome": outcome},
+    )
+    log.info("Generation ended: generated=%d outcome=%s total_generatable_quests=%d",
+             generated, outcome, total_generatable)
+
+
+MAX_QUEST_COMMANDS = 25
+
+
+def calculate_generatable_quests(game_data: dict[str, Any]) -> tuple[int, dict[str, int], str]:
+    """Use exact bounded TextWorld state exploration when available."""
+    try:
+        quest_states, reached_states, explored_depth = count_reachable_states(
+            game_data, MAX_QUEST_COMMANDS)
+        details = {
+            "reached_states": reached_states,
+            "max_quest_commands": MAX_QUEST_COMMANDS,
+            "explored_depth": explored_depth,
+        }
+        return quest_states, details, "distinct_reachable_end_states"
+    except (QuestBuildError, TextWorldUnavailableError):
+        upper_bound, environment_details = count_environment_capacity(game_data)
+        details = {
+            **environment_details,
+            "max_quest_commands": MAX_QUEST_COMMANDS,
+        }
+        return upper_bound, details, "environment_upper_bound_fallback"
+
+
 def compile_output(path: Path) -> bool:
     """Compiles the game JSON at `path` to a .z8 next to it, reporting errors. True on success."""
     try:
@@ -363,7 +411,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("game", help="Path to the TextWorld game JSON file")
     parser.add_argument("--types", default=str(DEFAULT_TYPES_PATH),
                         help="Entity type / predicate definitions (default: entity_types.json)")
-    parser.add_argument("--num-quests", type=int, default=1, help="Number of quests to ask for")
+    parser.add_argument("--num-quests", type=int, default=1, help="Number of quests to generate")
     parser.add_argument("--output", help="Output game file (default: <game>.generated.json)")
     parser.add_argument("--replace-quests", action="store_true",
                         help="Replace existing quests instead of appending")
@@ -373,6 +421,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                         help="With --fill-win-events: also rebuild quests that already have win_events")
     parser.add_argument("--keep-objective", action="store_true",
                         help="Do not rebuild the game's objective text and metadata.walkthrough from the quests")
+    parser.add_argument("--count-generatable-quests", action="store_true",
+                        help="Calculate and print the environment's total generatable quest count, then exit")
     validator.add_validation_args(parser)
     parser.add_argument("--compile", action="store_true",
                         help="After writing the output JSON, compile it to a playable .z8 next to it")
@@ -382,15 +432,27 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     try:
+        if args.num_quests < 1:
+            raise config.ConfigError("--num-quests must be at least 1")
         config.load_dotenv(args.env_file)
         logs.setup_from_args("generator", args, argv)
         validate_enabled, plan_budget = validator.validation_settings(args)
         game = Game(load_json(args.game))
+        baseline_quests = list(game.quests)
         if not args.fill_win_events:
             prompt = build_prompt(game, TypeDefinitions.load(args.types), args.num_quests)
     except (GameFormatError, config.ConfigError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
+
+    if args.count_generatable_quests:
+        quest_states, details, method = calculate_generatable_quests(game.data)
+        log.info("Total generatable quests: %d (%s, method=%s)",
+                 quest_states, details, method)
+        print(f"Total generatable quests: {quest_states}")
+        print(f"Calculation method: {method}")
+        print("Environment details: " + ", ".join(f"{k}={v}" for k, v in details.items()))
+        return 0
 
     log.debug("Game %s: %d entities, %d existing quest(s), num_quests=%d",
               args.game, len(game.entities), len(game.quests), args.num_quests)
@@ -439,37 +501,104 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         # Created before inference so a missing TextWorld install fails fast, not after the LLM call.
         builder = QuestBuilder(game.data)
-        result = inferer.inferer_from_args(args).generate(
-            prompt, json_mode=True, label=Path(args.game).name)
-    except (config.ConfigError, inferer.InferenceError, QuestBuildError, TextWorldUnavailableError) as e:
+        total_generatable, capacity_details, calculation_method = calculate_generatable_quests(game.data)
+        model = inferer.inferer_from_args(args)
+        types = TypeDefinitions.load(args.types)
+        capacity_details["calculation_method"] = calculation_method
+        model.metrics_logger.record_generation_event(
+            "start",
+            total_generatable,
+            requested_quests=args.num_quests,
+            details={
+                **capacity_details,
+                "existing_quests": len(baseline_quests),
+                "calculation_method": calculation_method,
+            },
+        )
+        log.info("Generation metric: total_generatable_quests=%d (existing=%d, requested=%d)",
+                 total_generatable, len(baseline_quests), args.num_quests)
+        if args.num_quests > total_generatable:
+            log.error("Cannot generate %d quests: environment can generate at most %d",
+                      args.num_quests, total_generatable)
+            print(
+                f"error: --num-quests {args.num_quests} is unachievable; "
+                f"environment total is {total_generatable}",
+                file=sys.stderr,
+            )
+            record_generation_end(model, total_generatable, capacity_details, args, 0,
+                                  "unachievable")
+            return 1
+        quests: list[dict[str, Any]] = []
+        attempts_without_acceptance = 0
+        max_attempts_without_acceptance = 3
+        working_game = Game(copy.deepcopy(game.data))
+
+        while len(quests) < args.num_quests:
+            iteration_prompt = build_prompt(working_game, types, 1)
+            try:
+                result = model.generate(
+                    iteration_prompt,
+                    json_mode=True,
+                    label=f"{Path(args.game).name} quest {len(quests) + 1}",
+                )
+                parsed = parse_quests(result.text)
+                log.debug("Parsed %d quest object(s) from iteration %d",
+                          len(parsed), len(quests) + 1)
+                accepted = collect_valid_quests(parsed, working_game, builder, 1)
+            except (inferer.InferenceError, ValueError, KeyError) as e:
+                log.warning("Iteration %d failed: %s", len(quests) + 1, e)
+                attempts_without_acceptance += 1
+                if isinstance(e, ValueError):
+                    log.debug("Raw model output:\n%s", result.text)
+                if attempts_without_acceptance >= max_attempts_without_acceptance:
+                    log.error("Could not generate an additional valid quest after %d consecutive attempts",
+                              max_attempts_without_acceptance)
+                    print("error: could not generate enough valid quests", file=sys.stderr)
+                    record_generation_end(model, total_generatable, capacity_details, args,
+                                          len(quests), "no_valid_quest")
+                    return 1
+                continue
+
+            if not accepted:
+                attempts_without_acceptance += 1
+                if attempts_without_acceptance >= max_attempts_without_acceptance:
+                    log.error("Could not generate an additional valid quest after %d consecutive attempts",
+                              max_attempts_without_acceptance)
+                    print("error: could not generate enough valid quests", file=sys.stderr)
+                    record_generation_end(model, total_generatable, capacity_details, args,
+                                          len(quests), "no_valid_quest")
+                    return 1
+                continue
+
+            attempts_without_acceptance = 0
+            quest = accepted[0]
+            quests.append(quest)
+            working_game.quests.append(quest)
+    except (config.ConfigError, QuestBuildError, TextWorldUnavailableError) as e:
         log.error("Generation failed: %s", e)
         print(f"error: {e}", file=sys.stderr)
-        return 1
-
-    try:
-        parsed = parse_quests(result.text)
-        log.debug("Parsed %d quest object(s) from the model response", len(parsed))
-        quests = collect_valid_quests(parsed, game, builder, args.num_quests)
-    except (ValueError, KeyError) as e:
-        log.error("Could not parse model output: %s", e)
-        print(f"error: could not parse model output ({e}). Raw output:\n{result.text}", file=sys.stderr)
         return 1
     if not quests:
         log.error("The model produced no valid quests")
         print("error: the model produced no valid quests", file=sys.stderr)
+        record_generation_end(model, total_generatable, capacity_details, args, 0, "no_valid_quest")
         return 1
 
     output = copy.deepcopy(game.data)
     output["quests"] = quests if args.replace_quests else output.get("quests", []) + quests
     if validate_enabled:
-        report = run_validation(output, game.quests, not args.replace_quests, plan_budget)
+        report = run_validation(output, baseline_quests, not args.replace_quests, plan_budget)
         if not report.ok:
+            record_generation_end(model, total_generatable, capacity_details, args,
+                                  len(quests), "validation_failed")
             return 1
         output = report.data
-        quests = output["quests"] if args.replace_quests else output["quests"][len(game.quests):]
+        quests = output["quests"] if args.replace_quests else output["quests"][len(baseline_quests):]
         if not quests:
             log.error("No new quest survived validation")
             print("error: no new quest survived validation", file=sys.stderr)
+            record_generation_end(model, total_generatable, capacity_details, args, 0,
+                                  "no_quest_survived_validation")
             return 1
     if not args.keep_objective:
         output = refresh_derived_fields(output)
@@ -478,7 +607,18 @@ def main(argv: Optional[list[str]] = None) -> int:
     log.debug(logs.block("accepted quests", json.dumps(quests, indent=2)))
     for q in quests:
         print(f"- {q['desc']}\n  {q['commands']}")
-    if args.compile and not compile_output(out_path):
+    compiled = True
+    if args.compile:
+        compiled = compile_output(out_path)
+    record_generation_end(
+        model,
+        total_generatable,
+        capacity_details,
+        args,
+        len(quests),
+        "success" if compiled else "compile_failed",
+    )
+    if not compiled:
         return 1
     return 0
 

@@ -223,3 +223,4 @@ __marimo__/
 .streamlit/secrets.toml
 *.sif
 images/apptainer/upload.sh
+.vscode/

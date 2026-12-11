@@ -92,6 +92,86 @@ class QuestBuilder:
         return canonical, json.loads(json.dumps(event.serialize()))
 
 
+def count_reachable_states(game_data: dict[str, Any],
+                           max_commands: int = 25) -> tuple[int, int, int]:
+    """Count distinct executable quest end states within a command-length bound.
+
+    Returns (quest states, reached states including initial, maximum depth explored).
+    Breadth-first search follows actual applicable actions rather than estimating
+    item/room combinations. States reached by 1..max_commands commands are counted
+    once, even if several command sequences lead to the same TextWorld state.
+    """
+    if _IMPORT_ERROR is not None:
+        raise TextWorldUnavailableError(str(_IMPORT_ERROR))
+    try:
+        game = Game.deserialize({**game_data, "quests": []})
+    except Exception as e:
+        raise QuestBuildError(f"Cannot load the game with TextWorld: {e}") from e
+
+    rules = list(game.kb.rules.values())
+    start = game.world.state
+    start_key = frozenset(start.facts)
+    visited = {start_key}
+    frontier = [(start.copy(), 0)]
+    max_depth = 0
+
+    while frontier:
+        state, depth = frontier.pop(0)
+        if depth >= max_commands:
+            continue
+        for action in state.all_applicable_actions(rules):
+            next_state = state.copy()
+            next_state.apply(action)
+            key = frozenset(next_state.facts)
+            next_depth = depth + 1
+            max_depth = max(max_depth, next_depth)
+            if key not in visited:
+                visited.add(key)
+                frontier.append((next_state, next_depth))
+
+    return len(visited) - 1, len(visited), max_depth
+
+
+def count_environment_capacity(game_data: dict[str, Any]) -> tuple[int, dict[str, int]]:
+    """Calculate a dependency-free upper bound for possible quest end states.
+
+    The bound combines possible player room positions, movable item locations,
+    and open/closed/locked states for containers and doors. It deliberately
+    overestimates rather than underestimating the environment's quest capacity.
+    """
+    entity_counts: dict[str, int] = {}
+    for entry in game_data.get("infos", []):
+        if isinstance(entry, list) and len(entry) == 2 and isinstance(entry[1], dict):
+                entity_type = str(entry[1].get("type") or "")
+                if entity_type:
+                    entity_counts[entity_type] = entity_counts.get(entity_type, 0) + 1
+
+    rooms = entity_counts.get("r", 0)
+    containers = entity_counts.get("c", 0)
+    doors = entity_counts.get("d", 0)
+    supporters = entity_counts.get("s", 0)
+    movable = sum(entity_counts.get(type_name, 0) for type_name in ("k", "o", "f", "t"))
+    foods = entity_counts.get("f", 0)
+
+    player_positions = max(rooms, 1)
+    item_locations = max(1 + rooms + containers + supporters, 1)
+    capacity = player_positions * (item_locations ** movable)
+    capacity *= max(3 ** containers, 1)
+    capacity *= max(3 ** doors, 1)
+    if foods:
+        capacity *= 2 ** foods
+
+    details = {
+        "rooms": rooms,
+        "movable_items": movable,
+        "containers": containers,
+        "doors": doors,
+        "supporters": supporters,
+        "foods": foods,
+    }
+    return capacity, details
+
+
 def refresh_metadata(game_data: dict[str, Any], seed: int = 0) -> dict[str, Any]:
     """Returns a copy of the game with `objective` and `metadata.walkthrough` rebuilt from its quests.
 

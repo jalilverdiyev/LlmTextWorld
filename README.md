@@ -58,7 +58,13 @@ python generator.py game.json --model llama3.2 --replace-quests      # replace i
 ```
 
 New quests are appended to the existing ones (the originals are never modified). The result is written to
-`<game>.generated.json` unless `--output` is given.
+`<game>.generated.json` unless `--output` is given. `--num-quests` is the target quest count:
+the model receives one quest request per iteration, and each accepted quest is included in the
+context for the next iteration.
+The start and end of generation report `total_generatable_quests`. With TextWorld available, this
+is the number of distinct states reachable by executable action sequences of at most 25 commands;
+states reached by 5-10 or 10-25 command quests are not counted multiple times. Generation rejects
+`--num-quests` values above this limit.
 
 ### 2. Fill `win_events` only (no LLM)
 
@@ -89,7 +95,17 @@ flowchart LR
 python generator.py game.json --prompt-only --num-quests 2
 ```
 
-### 4. Validate a game file
+### 4. Calculate the generatable quest limit
+
+```bash
+python generator.py game.json --count-generatable-quests
+```
+
+This prints the number of distinct executable end states reachable within 25 commands and exits
+without starting inference. If TextWorld is unavailable, it reports a clearly labeled environment
+upper-bound fallback instead.
+
+### 5. Validate a game file
 
 ```mermaid
 flowchart LR
@@ -175,7 +191,8 @@ Optional: `pynvml` (or `nvidia-smi` on the PATH) enables GPU metrics.
 | `--model` | `OLLAMA_MODEL` | Ollama model tag. |
 | `--host` | `OLLAMA_HOST` | Ollama server URL. |
 | `--temperature`, `--top-p`, `--top-k`, `--seed`, `--num-ctx`, `--max-tokens`, `--think` | `OLLAMA_*` | Generation options. |
-| `--num-quests` | – | How many quests to ask for. |
+| `--num-quests` | – | How many quests to generate, one per inference iteration. |
+| `--count-generatable-quests` | – | Calculate and print the environment's total generatable quest count, then exit. |
 | `--keep-objective` | – | Don't rebuild `objective` / `metadata.walkthrough` from the quests. |
 | `--skip-validations` | `SKIP_VALIDATIONS` | Turn the final validation off. |
 | `--plan-budget` | `VALIDATION_PLAN_BUDGET` | States the planner may expand per suspicious quest. |

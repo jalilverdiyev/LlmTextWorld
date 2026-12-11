@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import threading
 import time
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 import psutil
@@ -174,3 +175,23 @@ class MetricsLogger:
         if self.path:
             with open(self.path, "a", encoding="utf-8") as f:
                 f.write(json.dumps(metrics) + "\n")
+
+    def record_generation_event(self, event: str, total_generatable_quests: int,
+                                requested_quests: Optional[int] = None,
+                                generated_quests: Optional[int] = None,
+                                details: Optional[dict[str, Any]] = None) -> None:
+        record: dict[str, Any] = {
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "kind": "generation",
+            "event": event,
+            "total_generatable_quests": total_generatable_quests,
+        }
+        if requested_quests is not None:
+            record["requested_quests"] = requested_quests
+        if generated_quests is not None:
+            record["generated_quests"] = generated_quests
+        if details:
+            record["details"] = details
+        if self.path:
+            with open(self.path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record) + "\n")
