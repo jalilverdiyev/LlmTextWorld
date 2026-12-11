@@ -3,6 +3,8 @@ From: ubuntu:26.04
 
 %environment
     export OLLAMA_MODELS=/shared_models
+    export VIRTUAL_ENV=/opt/venv
+    export PATH="/opt/venv/bin:$PATH"
 
 %post
     export DEBIAN_FRONTEND=noninteractive
@@ -31,8 +33,11 @@ From: ubuntu:26.04
     python3 --version && pip --version
 
     # Clone the generator and install requirements
+    mkdir -p /opt
+    cd /opt
     git clone https://github.com/jalilverdiyev/LlmTextWorld
     pip install textworld psutil
+    touch /opt/LlmTextWorld/src/quest-generator/.env
 
     # Install the Ollama binary
     curl -fsSL https://ollama.com/install.sh | sh
@@ -44,9 +49,9 @@ From: ubuntu:26.04
 
 %runscript
     #!/bin/bash
-    
-    # Default to a specific model if none is provided
+   
     MODEL_TAG=${TARGET_MODEL:-"llama3:8b"}
+    OUTPUT_FOLDER="/output/output-$(date +%Y%d%m_%H%M)"
 
     echo "Starting Ollama server..."
     ollama serve > /output/ollama_background.log 2>&1 &
@@ -60,14 +65,22 @@ From: ubuntu:26.04
 
     # Start the quest generation
     echo "Statring the quest generation for $MODEL_TAG..."
-    cd LlmTextWorld/src/quest-generator/
-    mv /input/.env ./.env
-    mkdir /output/logs
-    python3 generator.py /input/game.json --model $MODEL_TAG --num-quests NUM_QUESTS --compile --output /output/generated.json --log-dir /output/logs/ --metrics-log /output/metrics.jsonl
+    cd /opt/LlmTextWorld/src/quest-generator/
+    
+    OUTPUT_FOLDER="/output/output-$(date +%Y%d%m_%H%M)"
+    mkdir -p "$OUTPUT_FOLDER"
 
+    python3 generator.py /input/game.json \
+	  --model "$MODEL_TAG" \
+	  --num-quests "$NUM_QUESTS" \
+	  --compile \
+	  --output "$OUTPUT_FOLDER/generated.json" \
+	  --log-dir "$OUTPUT_FOLDER/logs/" \
+	  --metrics-log "$OUTPUT_FOLDER/metrics.jsonl"
+    
     # Cleanup and result collection
     echo "Zipping results..."
-    cd /output
+    cd "$OUTPUT_FOLDER"
     zip -r results.zip ./*
 
     echo "Shutting down Ollama..."
