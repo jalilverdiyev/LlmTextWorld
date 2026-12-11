@@ -67,6 +67,8 @@ states reached by 5-10 or 10-25 command quests are not counted multiple times. G
 `--num-quests` values above this limit.
 During generation, console output and the metrics JSONL also report quest progress after each
 inference attempt and after each accepted quest.
+At program startup, the console and run log print the effective overridden parameters after
+CLI > environment variable > `.env` > built-in default resolution.
 
 ### 2. Fill `win_events` only (no LLM)
 

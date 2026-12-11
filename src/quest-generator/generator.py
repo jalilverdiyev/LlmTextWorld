@@ -392,6 +392,51 @@ def record_inference_progress(model: "inferer.OllamaInferer", total_generatable:
     )
 
 
+def configured_parameters(args: argparse.Namespace, validate_enabled: bool,
+                          plan_budget: int) -> dict[str, Any]:
+    """Return effective parameters after CLI > environment > .env > default resolution."""
+    host = config.resolve(args.host, "OLLAMA_HOST", str) or inferer.DEFAULT_HOST
+    if "://" not in host:
+        host = f"http://{host}"
+
+    inference_options: dict[str, Any] = {}
+    for flag, (env_name, type_, option_key) in inferer.OPTION_SPECS.items():
+        value = config.resolve(getattr(args, flag), env_name, type_)
+        if value is not None:
+            inference_options[option_key] = value
+
+    output = args.output
+    if not output:
+        output = str(Path(args.game).with_suffix(".generated.json"))
+
+    return {
+        "game": args.game,
+        "types": args.types,
+        "output": output,
+        "num_quests": args.num_quests,
+        "replace_quests": args.replace_quests,
+        "fill_win_events": args.fill_win_events,
+        "overwrite": args.overwrite,
+        "keep_objective": args.keep_objective,
+        "count_generatable_quests": args.count_generatable_quests,
+        "compile": args.compile,
+        "prompt_only": args.prompt_only,
+        "save_prompt": args.save_prompt,
+        "validations_enabled": validate_enabled,
+        "plan_budget": plan_budget,
+        "model": config.resolve(args.model, "OLLAMA_MODEL", str),
+        "host": host,
+        "inference_options": inference_options,
+        "keep_alive": config.resolve(args.keep_alive, "OLLAMA_KEEP_ALIVE", str),
+        "think": config.resolve(args.think, "OLLAMA_THINK", config.to_bool),
+        "timeout": config.resolve(args.timeout, "OLLAMA_TIMEOUT", float) or 600.0,
+        "metrics_log": config.resolve(args.metrics_log, "METRICS_LOG", str) or inferer.DEFAULT_METRICS_LOG,
+        "sample_interval": config.resolve(args.sample_interval, "METRICS_SAMPLE_INTERVAL", float) or 0.5,
+        "log_dir": config.resolve(args.log_dir, "LOG_DIR", str) or logs.DEFAULT_LOG_DIR,
+        "log_level": config.resolve(args.log_level, "LOG_LEVEL", str) or "INFO",
+    }
+
+
 MAX_QUEST_COMMANDS = 25
 
 
@@ -464,6 +509,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         config.load_dotenv(args.env_file)
         logs.setup_from_args("generator", args, argv)
         validate_enabled, plan_budget = validator.validation_settings(args)
+        parameters = configured_parameters(args, validate_enabled, plan_budget)
+        print("Configured parameters:")
+        print(json.dumps(parameters, indent=2, sort_keys=True))
+        log.info("Configured parameters: %s", json.dumps(parameters, sort_keys=True))
         game = Game(load_json(args.game))
         baseline_quests = list(game.quests)
         if not args.fill_win_events:
